@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import subprocess
 import sys
 from datetime import date, timedelta
 from typing import Any
@@ -330,10 +331,10 @@ def print_period(
     timeoffs: list[dict],
     projects: dict[int, str],
     compact: bool = False,
-) -> None:
-    """Print schedule for one period."""
+    extended: bool = False,
+) -> list[str]:
+    """Print schedule for one period and return clean (no-ANSI) text lines."""
     plannable = [p for p in people if is_plannable(p, period_start, period_end)]
-    print_header(label, period_start, period_end)
 
     person_data = [
         (p, calc_person_period(p, period_start, period_end, tasks, timeoffs, projects))
@@ -347,7 +348,26 @@ def print_period(
     team_pct = min(team_planned / team_cap * 100, 100) if team_cap > 0 else 0
     team_dot = status_dot(team_planned, team_cap)
 
+    lines: list[str] = []
+
+    if compact:
+        team_line = f"{DEPARTMENT} Team [{team_pct:.0f}%] free: {fmt(team_free).strip()}"
+        print(f"\n{team_line}")
+        lines.append(team_line)
+        for person, (cap, toff, planned, free, task_map) in person_data:
+            line = f"{person['name']} ({free:.0f}h offen)"
+            print(line)
+            lines.append(line)
+            if extended:
+                for lbl, h in sorted(task_map.items(), key=lambda x: -x[1]):
+                    task_line = f"  {lbl} ({fmt(h).strip()})"
+                    print(task_line)
+                    lines.append(task_line)
+        return lines
+
+    print_header(label, period_start, period_end)
     print(f"\n  {team_dot} TEAM  —  {fmt(team_planned).strip()} / {fmt(team_cap).strip()}  [{team_pct:.0f}%] free: {fmt(team_free).strip()}")
+    lines.append(f"TEAM  —  {fmt(team_planned).strip()} / {fmt(team_cap).strip()}  [{team_pct:.0f}%] free: {fmt(team_free).strip()}")
 
     for person, (cap, toff, planned, free, task_map) in person_data:
         available = cap - toff
@@ -357,18 +377,25 @@ def print_period(
         dot = status_dot(planned, available)
         summary = f"{fmt(planned).strip()} / {fmt(available).strip()}{toff_str}  [{pct:.0f}%] free: {fmt(free).strip()}"
 
-        if compact:
-            free_str = f"{free:.0f}h offen"
-            print(f"    • {person['name']} ({free_str})")
-        else:
-            print(f"\n  {dot} {person['name']}  —  {summary}")
-            for lbl, h in sorted(task_map.items(), key=lambda x: -x[1]):
-                truncated = (lbl[:42] + "...") if len(lbl) > 45 else lbl
-                print(f"    {truncated:<45} {fmt(h)}")
+        print(f"\n  {dot} {person['name']}  —  {summary}")
+        lines.append(f"{person['name']}  —  {summary}")
+        for lbl, h in sorted(task_map.items(), key=lambda x: -x[1]):
+            truncated = (lbl[:42] + "...") if len(lbl) > 45 else lbl
+            print(f"    {truncated:<45} {fmt(h)}")
+            lines.append(f"{truncated:<45} {fmt(h)}")
+
+    return lines
+
+
+def copy_to_clipboard(text: str) -> None:
+    """Copy text to the macOS clipboard via pbcopy."""
+    subprocess.run(["pbcopy"], input=text.encode("utf-8"), check=True)
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Float department schedule overview")
+    parser = argparse.ArgumentParser(
+        description="Float department schedule overview", allow_abbrev=False
+    )
     parser.add_argument(
         "period",
         nargs="?",
@@ -377,9 +404,19 @@ def parse_args() -> argparse.Namespace:
         help="current = this week, next = next week, month = next 4 weeks, all = all three (default)",
     )
     parser.add_argument(
-        "--compact", "-c",
+        "--compact", "--c", "-c",
         action="store_true",
         help="compact view without task details",
+    )
+    parser.add_argument(
+        "--copy",
+        action="store_true",
+        help="copy the output to the clipboard",
+    )
+    parser.add_argument(
+        "--extended", "-e",
+        action="store_true",
+        help="in compact view, also list each person's planned tasks",
     )
     parser.add_argument(
         "--setup",
@@ -443,16 +480,22 @@ def main() -> None:
     timeoffs = get_timeoffs(fetch_start, fetch_end)
 
     c = args.compact
+    e = args.extended
+    clip_lines: list[str] = []
     if args.period in ("current", "all"):
-        print_period("THIS WEEK", *this_week, people, tasks, timeoffs, projects, compact=c)
+        clip_lines += print_period("THIS WEEK", *this_week, people, tasks, timeoffs, projects, compact=c, extended=e)
     if args.period in ("next", "all"):
-        print_period("NEXT WEEK", *next_week, people, tasks, timeoffs, projects, compact=c)
+        clip_lines += print_period("NEXT WEEK", *next_week, people, tasks, timeoffs, projects, compact=c, extended=e)
     if args.period in ("month", "all"):
-        print_period(
+        clip_lines += print_period(
             "NEXT 4 WEEKS", four_weeks_start, four_weeks_end, people, tasks, timeoffs, projects,
-            compact=c,
+            compact=c, extended=e,
         )
     print()
+
+    if args.copy:
+        copy_to_clipboard("\n".join(clip_lines))
+        print("Copied to clipboard.\n")
 
 
 if __name__ == "__main__":
